@@ -153,4 +153,5 @@ that the patch applied to the `ns-3.48` tag reproduces the patched sources byte 
 
 ## Citation
 
-See `CITATION.cff`. Please cite the paper and the archived version of this repository: Zenodo, doi:10.5281/zenodo.23612853 (version 1.1.0); all versions: doi:10.5281/zenodo.23112411.
+See `CITATION.cff`. Please cite the paper and the archived version of this repository: Zenodo, doi:10.5281/zenodo.25732857 (version 1.2.0); version 1.1.0: doi:10.5281/zenodo.23612853; all versions:
+doi:10.5281/zenodo.23112411.
