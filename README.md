@@ -1,20 +1,23 @@
-# GeoTrust+: ranging evidence for robust routing in UWB swarms
+# GeoTrust+: ranging evidence for insider-resistant routing in UWB drone swarms
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23112411.svg)](https://doi.org/10.5281/zenodo.23112411)
 
 Code, data and ns-3 patches for the paper
 
-> **Insider attacks as betweenness capture in mobile spatial networks: ranging evidence for robust routing in UWB drone
-> swarms**
-> Amr H. Abdelhaliem, manuscript under review, 2026.
+> **Physical Ranging Evidence for Insider-Resistant OLSR Routing in UWB Drone Swarms**
+> Amr H. Abdelhaliem, Khaled Mohammad Alhashash, Saddam Askar, Mohammed Tawfik and Islam S. Fathi, manuscript under
+> review, 2026.
 
-Swarms of drones and robots form mobile spatial networks. Their routing protocols, such as OLSR (RFC 3626), compute paths
-on the topology that agents *advertise*, so insiders can falsify it to attract and drop traffic. The paper shows three
-things:
+Earlier versions (v1.0-v1.1) accompanied a network-science version of the paper; all their data are kept.
+
+Swarms of drones form flying ad hoc networks. Their routing protocols, such as OLSR (RFC 3626), compute paths on the
+topology that drones *advertise*, so insiders with valid keys can falsify it to attract and drop traffic. The work shows:
 - **Insider damage is betweenness capture:** delivery loss equals the fraction of flows routed through an insider.
 - **Spatial swarm graphs are clustered enough to audit neighbours' claims.**
 - **GeoTrust+ turns the physics of UWB two-way ranging into local convictions** that keep insiders off the routes, even
   when they sit at the most central nodes.
+- **Physical evidence resists framing:** recommendation-based trust convicts many honest drones once insiders bad-mouth
+  them, whereas GeoTrust+ stays near zero (formation flight, gateway traffic, speeds up to 4 m/s, up to 200 drones).
 
 The repository also contains a faithful reproduction of ranging-integrated MPR selection (Zhou et al., *Computer
 Networks* 289, 2026), which the paper examines.
@@ -58,6 +61,8 @@ with `PYTHONPATH=.`):
 
 | Paper element | Data | Analysis / figure | Regenerate data |
 |---|---|---|---|
+| **Drones version (v1.2.0):** main results, trust baselines, mission scenarios, attacks, insider fraction, speed, swarm size; all macros, tables and figures | `grid_drones_sparse.parquet`, `grid_drones_dense.parquet` | `drones_analysis.py` | `run_grid.py --regime drones_sparse` / `drones_dense` (see `run_drones_campaigns.sh`) |
+| **Drones version:** detection after a mid-mission attack onset | `grid_onset_sparse.parquet`, `grid_onset_dense.parquet` | `drones_analysis.py` | `run_grid.py --regime onset_sparse` / `onset_dense` |
 | Critique of ranging-integrated relay selection | `grid_zhou.parquet` | `zhou_analysis.py`, `figures_final.py` | `run_grid.py --regime zhou` |
 | Critique in ns-3 (GRR vs RFC 3626) | `ns3_qall_full.csv` | `ns3_critique_analysis.py` | `ns3/geo_campaign3.sh` |
 | Main results, attacks, insider fraction, robustness (faithful observation model) | `grid_ru_sparse.parquet`, `grid_ru_dense.parquet` | `main_numbers.py`, `ru_analysis.py`, `figures_final.py` | `run_grid.py --regime ru_sparse` / `ru_dense` |
@@ -124,6 +129,16 @@ that the patch applied to the `ns-3.48` tag reproduces the patched sources byte 
 
 ## Changes
 
+- **v1.2.0** (drone-swarm evaluation for the MDPI *Drones* version):
+  - recommendation-based trust baselines `OLSR-T` (beta reputation, ratings weighted by trust in the recommender,
+    CONFIDANT-style deviation test) and `OLSR-TM` (upper-median aggregation with a quorum `trust_q`); insiders
+    bad-mouth honest neighbours and ballot-stuff each other (`badmouth`);
+  - 3D reference-point group mobility (`mobility="rpgm"`, `groups`, `group_r`) and gateway (GCS) traffic
+    (`traffic="gcs"`);
+  - attack onset (`onset`): insiders behave honestly before it; per-row detection counts `q_tp`, `q_fp`, `q_na`, `q_nh`
+    for precision, recall and honest conviction rate;
+  - campaigns `drones_sparse`, `drones_dense` (incl. N=200), `onset_sparse`, `onset_dense` and `scripts/drones_analysis.py`.
+  Defaults are unchanged, so all v1.1.0 results reproduce exactly (checked on the main sparse configuration).
 - **v1.1.0** (revision after the PLOS ONE editorial assessment):
   - order-independent threshold blame rule with collusion bound `coll_f` (default 2) replaces the greedy vertex
     cover, which coordinated insiders could exploit (`Config.blame`, `tests/test_blame.py`);

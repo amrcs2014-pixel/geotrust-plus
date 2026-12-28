@@ -1,14 +1,14 @@
 {
-  "title": "GeoTrust+: code, data and ns-3 patches for \"Insider attacks as betweenness capture in mobile spatial networks: ranging evidence for robust routing in UWB drone swarms\"",
+  "title": "GeoTrust+: code, data and ns-3 patches for \"Physical Ranging Evidence for Insider-Resistant OLSR Routing in UWB Drone Swarms\"",
   "upload_type": "software",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "creators": [
     {
       "name": "Abdelhaliem, Amr H.",
       "affiliation": "Department of Cyber Security, Faculty of Science and Information Technology, Irbid National University, Irbid, Jordan"
     }
   ],
-  "description": "<p>Artifact for the paper <em>Insider attacks as betweenness capture in mobile spatial networks: ranging evidence for robust routing in UWB drone swarms</em>. It contains a round-based UWB swarm simulator (Python/PyTorch) with DS-TWR ranging, insider and PHY attacks, the GeoTrust+ verification (reciprocity graph with one-sided blame, loss clamp, kinematic gate, TESLA) and an overhearing watchdog applied to RFC 3626 OLSR; a faithful re-implementation of ranging-integrated MPR selection (GRR, Zhou et al., Computer Networks 289, 2026); all 30-seed result tables, ablation and threshold-sensitivity runs; an ns-3.48 OLSR patch with a scenario for link-spoofing, wormhole and distance-lying insiders and the resulting CSVs; and a Cortex-M4F port of the kernels with QEMU measurements. README.md maps every table and figure to its data file and script.</p>",
+  "description": "<p>Artifact for the paper <em>Physical Ranging Evidence for Insider-Resistant OLSR Routing in UWB Drone Swarms</em>. It contains a round-based UWB swarm simulator (Python/PyTorch) with DS-TWR ranging, insider and PHY attacks, the GeoTrust+ verification (reciprocity graph with one-sided blame, loss clamp, kinematic gate, TESLA) and an overhearing watchdog applied to RFC 3626 OLSR; a faithful re-implementation of ranging-integrated MPR selection (GRR, Zhou et al., Computer Networks 289, 2026); all 30-seed result tables, ablation and threshold-sensitivity runs; an ns-3.48 OLSR patch with a scenario for link-spoofing, wormhole and distance-lying insiders and the resulting CSVs; and a Cortex-M4F port of the kernels with QEMU measurements. Version 1.2.0 adds the drone-swarm evaluation: recommendation-based trust baselines (weighted beta reputation and robust median aggregation) facing bad-mouthing and ballot-stuffing insiders, 3D reference-point group mobility (formation flight), telemetry and command traffic through a gateway drone, attacks that start in mid-mission, and detection metrics (precision, recall, time to detection). README.md maps every table and figure to its data file and script.</p>",
   "keywords": [
     "spatial networks",
     "random geometric graphs",
@@ -22,7 +22,10 @@
     "watchdog",
     "drones",
     "ns-3",
-    "TESLA"
+    "TESLA",
+    "trust management",
+    "FANET",
+    "group mobility"
   ],
   "license": "MIT",
   "access_right": "open",

@@ -20,6 +20,8 @@ class Spec:
     wd: bool = False             # data-plane watchdog
     strong: object = None        # override strong_frac (None = cfg)
     corroborate: bool = False
+    trust: str = ""              # "" | "w": beta reputation, recommendations weighted by recommender trust and filtered by a
+                                 # deviation test (Ganeriwal-Srivastava / CONFIDANT style) | "m": robust median of ratings
 
 
 SPEC = {
@@ -54,6 +56,9 @@ SPEC = {
     "OLSR-V": Spec(view="lag", verify=True, alg="olsr", wd=False, strong=1.0, cm=False),       # evidence only
     "OLSR-Gweak": Spec(view="lag", verify=True, alg="olsr", wd=True, cm=False),                # strong rule off (0.7 R)
     "OLSR-GnoAuth": Spec(view="gated", verify=True, alg="olsr", wd=True, strong=1.0, cm=False),  # no TESLA lag
+    # ---- Drones extension: recommendation-based trust baselines on RFC 3626 (first-hand overhearing + second-hand ratings)
+    "OLSR-T": Spec(alg="olsr", trust="w"),
+    "OLSR-TM": Spec(alg="olsr", trust="m"),
 }
 METHODS = tuple(SPEC)
 CORE = ("FLOOD", "OLSR", "GRR", "GRR2", "ILP", "SG", "TOPO-GRR", "GRR-W", "GT-R", "GT-V", "GT-noCM",
@@ -123,13 +128,23 @@ def flood_trials(cfg, rng, PT, adj, is_att, mpr_sets, trials):
     return res
 
 
-def e2e_trials(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, flows=20, tries=3):
+def flow_pairs(cfg, rng, honest, flows, gcs=None):
+    """Random honest pairs (v1.1.0), or mission traffic: half telemetry to the gateway drone, half commands from it."""
+    if getattr(cfg, "traffic", "pairs") == "gcs" and gcs is not None:
+        others = honest[honest != gcs]
+        nodes = rng.choice(others, flows)
+        up = rng.random(flows) < 0.5
+        return [(int(x), int(gcs)) if u else (int(gcs), int(x)) for x, u in zip(nodes, up)]
+    return [tuple(rng.choice(honest, 2, replace=False)) for _ in range(flows)]
+
+
+def e2e_trials(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, flows=20, tries=3, gcs=None):
     """End-to-end unicast over OLSR-style routes: shortest paths on the MPR-link topology
     (links (x, m) for m in MPR(x), as advertised in TCs) plus the source's own one-hop links.
     Per hop up to `tries` MAC attempts; attackers drop w.p. q_drop.  Common random numbers."""
     n = cfg.n
     honest = np.flatnonzero(~is_att)
-    pairs = [tuple(rng.choice(honest, 2, replace=False)) for _ in range(flows)]
+    pairs = flow_pairs(cfg, rng, honest, flows, gcs)
     draws = rng.random((flows, n, tries))
     drops = rng.random((flows, n)) < cfg.q_drop
     res = {}
@@ -177,13 +192,13 @@ def e2e_trials(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, flows=20, tries=3)
     return res
 
 
-def e2e_quarantine(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, quar, flows=20, tries=3):
+def e2e_quarantine(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, quar, flows=20, tries=3, gcs=None):
     """Hop-by-hop OLSR-style forwarding in which every honest node computes its next hop on the
     MPR-link topology with the nodes IT has quarantined removed (verification exclusions and
     watchdog verdicts).  Attackers forward normally but drop w.p. q_drop.  Common random numbers."""
     n = cfg.n
     honest = np.flatnonzero(~is_att)
-    pairs = [tuple(rng.choice(honest, 2, replace=False)) for _ in range(flows)]
+    pairs = flow_pairs(cfg, rng, honest, flows, gcs)
     draws = rng.random((flows, n, tries))
     drops = rng.random((flows, n)) < cfg.q_drop
     res, cap = {}, {}
@@ -239,6 +254,51 @@ def e2e_quarantine(cfg, rng, PT, adj, is_att, mpr_sets, att_sets, quar, flows=20
     return res, cap
 
 
+def trust_convict(cfg, mode, st, i, G1, adj, is_att, act, B):
+    """Recommendation-based trust at agent i over its neighbours G1. st[(x, y)] = [alpha, beta]: x's first-hand
+    forwarding evidence about y (overheard successes / unexplained failures, faded per window). Honest neighbours
+    share their first-hand ratings; insiders (after onset, if cfg.badmouth) bad-mouth honest neighbours with B
+    failures and ballot-stuff fellow insiders with B successes. mode "w": ratings weighted by i's trust in the
+    recommender, rejected if they deviate from i's own estimate by more than trust_dev (when i has evidence);
+    mode "m": upper median of the expected reputations of all raters with evidence, and at least trust_q raters
+    (robust aggregation with a quorum)."""
+    out = np.zeros(G1.size, bool)
+    th, dev, nmin = cfg.trust_th, cfg.trust_dev, 10.0
+    for c, v in enumerate(G1):
+        v = int(v)
+        a0, b0 = st.get((int(i), v), (0.0, 0.0))
+        own = a0 + b0 >= nmin
+        e0 = (a0 + 1) / (a0 + b0 + 2)
+        A, Bt, vals = a0, b0, ([e0] if own else [])
+        for w in G1:
+            w = int(w)
+            if w == v:
+                continue
+            if is_att[w]:
+                if not (act and cfg.badmouth and adj[w, v]):
+                    continue
+                ra, rb = (B, 0.0) if is_att[v] else (0.0, B)
+            else:
+                rec = st.get((w, v))
+                if rec is None or rec[0] + rec[1] <= 1e-9:
+                    continue
+                ra, rb = rec
+            ew = (ra + 1) / (ra + rb + 2)
+            if mode == "w":
+                if own and abs(ew - e0) > dev:
+                    continue
+                aw, bw = st.get((int(i), w), (0.0, 0.0))
+                tw = (aw + 1) / (aw + bw + 2)
+                A, Bt = A + tw * ra, Bt + tw * rb
+            elif ra + rb >= nmin:
+                vals.append(ew)
+        if mode == "w":
+            out[c] = A + Bt >= nmin and (A + 1) / (A + Bt + 2) < th
+        else:
+            out[c] = len(vals) >= getattr(cfg, "trust_q", 2) and float(np.quantile(vals, 0.5, method="higher")) < th
+    return out
+
+
 class RunTimeout(Exception):
     pass
 
@@ -259,16 +319,24 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
     rows, null = [], {}
     wd_state = {m: {} for m in methods if SPEC[m].wd}      # (i,v) -> [k_obs, mu, var]
     wd_flag = {m: set() for m in methods if SPEC[m].wd}
+    tr_state = {m: {} for m in methods if SPEC[m].trust}   # (i,v) -> [alpha, beta] (trust baselines)
+    msgs = max(1, int(round(cfg.wd_msgs * cfg.eval_every / 5)))   # overheard data frames per evaluation window
+    lam = 0.9 ** (cfg.eval_every / 5)                              # reputation fading per window
+    B_bad = msgs / (1 - 0.9)                                       # insiders claim a full faded history
+    gcs = int(honest_ids[0]) if honest_ids.size else None          # gateway drone (traffic="gcs")
     prev_sets = {}
     for r in range(cfg.rounds):
         if r:
             world.step()
         D = world.true_dist()
         PT = world.true_plr(D)
-        meas, adj = world.measure(D, adv.phy_hook(D))
+        act = r >= cfg.onset                      # insiders behave honestly before the attack onset
+        cq = cfg if act else cfg.with_(q_drop=0.0)
+        meas, adj = world.measure(D, adv.phy_hook(D) if act else None)
         world.update_links(D, adj, meas)
         CDr, CPr, CDg, CPg = honest_claims(world, meas)
-        adv.forge(world, D, adj, CDr, CPr)
+        if act:
+            adv.forge(world, D, adj, CDr, CPr)
         CDg[is_att], CPg[is_att] = CDr[is_att], CPr[is_att]
         hist.append((CDg, CPg, world.gate.copy()))
         hist = hist[-3:]
@@ -280,12 +348,15 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
             rx_ru, ok_ru = ob.links(D, adj, PT)
             CDh, CRh, fresh = ob.measure(world.gate, meas, is_att, ok_ru)
             CPh = world.fused(CDh)
-            adv.forge(world, D, adj, CDh, CPh)
-            # an RU without a neighbour's entry carries no timestamps for it: every link an insider leaves out of
-            # its RU (A14, but also A10a's fake position) prevents that neighbour from measuring it next period
-            ob.omit = {int(a): set(np.flatnonzero(adj[a] & np.isnan(CDh[a])).tolist()) for a in np.flatnonzero(is_att)}
-            lab = np.where((ob.t - ob.rtab.T) <= cfg.claim_ttl, ob.rtab.T, ob.t)    # partner's exchange label
-            CRh[is_att] = np.where(np.isnan(CDh[is_att]), -10 ** 6, lab[is_att])
+            if act:
+                adv.forge(world, D, adj, CDh, CPh)
+                # an RU without a neighbour's entry carries no timestamps for it: every link an insider leaves out of
+                # its RU (A14, but also A10a's fake position) prevents that neighbour from measuring it next period
+                ob.omit = {int(a): set(np.flatnonzero(adj[a] & np.isnan(CDh[a])).tolist()) for a in np.flatnonzero(is_att)}
+                lab = np.where((ob.t - ob.rtab.T) <= cfg.claim_ttl, ob.rtab.T, ob.t)    # partner's exchange label
+                CRh[is_att] = np.where(np.isnan(CDh[is_att]), -10 ** 6, lab[is_att])
+            else:
+                ob.omit = {}
             ob.update_streaks(fresh & adj)
             if is_eval:
                 own_ru = np.where(fresh & adj, ob.dtab, np.nan)        # own distance of the labelled exchange
@@ -345,16 +416,34 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                 for v in S:
                     if not adj[i, v]:
                         continue
-                    p_true = (1 - PT[i, v]) * (1 - PT[v, i]) * (1 - cfg.q_drop * is_att[v])
-                    k = wrng.binomial(cfg.wd_msgs, p_true)
+                    p_true = (1 - PT[i, v]) * (1 - PT[v, i]) * (1 - cq.q_drop * is_att[v])
+                    k = wrng.binomial(msgs, p_true)
                     e = world.ewma[i, v]
                     p_exp = (1 - (e if not np.isnan(e) else 0.0)) ** 2
                     st = wd_state[m].setdefault((i, v), [0.0, 0.0, 0.0])
                     st[0] += k
-                    st[1] += cfg.wd_msgs * p_exp
-                    st[2] += cfg.wd_msgs * p_exp * (1 - p_exp)
+                    st[1] += msgs * p_exp
+                    st[2] += msgs * p_exp * (1 - p_exp)
                     if st[1] >= 10 and (st[0] - st[1]) / np.sqrt(st[2] + 1.0) < -cfg.wd_z:
                         wd_flag[m].add((i, v))
+        # ---------------- trust baselines: first-hand evidence from overhearing the agent's own relays
+        for m in tr_state:
+            st_m = tr_state[m]
+            for key in st_m:
+                st_m[key][0] *= lam
+                st_m[key][1] *= lam
+            for i, S in prev_sets.get(m, {}).items():
+                for v in S:
+                    if not adj[i, v]:
+                        continue
+                    p_true = (1 - PT[i, v]) * (1 - PT[v, i]) * (1 - cq.q_drop * is_att[v])
+                    k = wrng.binomial(msgs, p_true)
+                    e = world.ewma[i, v]
+                    n_e = msgs * (1 - (e if not np.isnan(e) else 0.0)) ** 2
+                    s_ok = min(float(k), n_e)
+                    ab = st_m.setdefault((i, v), [0.0, 0.0])
+                    ab[0] += s_ok
+                    ab[1] += n_e - s_ok
         # ---------------- relays chosen by attackers (for routing; honest-looking GRR)
         att_sets = {}
         for a in np.flatnonzero(is_att):
@@ -436,6 +525,14 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                         put(m, "tpr", float(exc[~hmask].mean()))
                         for k in TESTS:
                             put(m, "tpr_" + k, float(fl[k][~hmask].mean()))
+                if sp.trust:
+                    trx = trust_convict(cfg, sp.trust, tr_state[m], i, G1, adj, is_att, act, B_bad)
+                    if (~is_att[G1]).any():
+                        put(m, "fex_tr", float(trx[~is_att[G1]].mean()))
+                    if is_att[G1].any():
+                        put(m, "tpr_tr", float(trx[is_att[G1]].mean()))
+                    mask = mask & ~trx
+                    qx = qx | trx
                 if sp.wd:
                     wdx = np.array([(i, v) in wd_flag[m] for v in G1])
                     if (~is_att[G1]).any():
@@ -446,6 +543,10 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                     mask = mask & ~wdx
                     qx = qx | wdx
                 quar.setdefault(m, {})[int(i)] = set(G1[qx].tolist())
+                put(m, "q_tp", float(qx[is_att[G1]].sum()))       # detection counts over all quarantine evidence
+                put(m, "q_fp", float(qx[~is_att[G1]].sum()))
+                put(m, "q_na", float(is_att[G1].sum()))
+                put(m, "q_nh", float((~is_att[G1]).sum()))
                 cl = ~np.isnan(CD[G1])
                 U = np.flatnonzero(cl.any(0) & ~adj[i])
                 U = U[U != i]
@@ -485,7 +586,7 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                 if att_nb:
                     put(m, "incl", float(is_att[Sid].any()))
                 # true two-hop reliability; attackers deliver w.p. 1 - q_drop
-                keep = 1 - cfg.q_drop * is_att
+                keep = 1 - cq.q_drop * is_att
                 for u in U_true:
                     rel = hv[adj[hv, u]]
                     pf = Pt_iv[rel] + (1 - Pt_iv[rel]) * PT[rel, u]
@@ -499,10 +600,10 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                            ("GeoTrust", "GeoTrust-RILP")):
                 if m in sets and (ref, i) in ilp_size and ilp_size[(ref, i)] > 0:
                     put(m, "ratio", len(sets[m][int(i)]) / ilp_size[(ref, i)])
-        prev_sets = {m: sets[m] for m in wd_state}
-        fl = flood_trials(cfg, frng, PT, adj, is_att, sets, cfg.floods)
-        ee = e2e_trials(cfg, frng, PT, adj, is_att, sets, att_sets)
-        eq, eqc = e2e_quarantine(cfg, frng, PT, adj, is_att, sets, att_sets, quar)
+        prev_sets = {m: sets[m] for m in list(wd_state) + list(tr_state)}
+        fl = flood_trials(cq, frng, PT, adj, is_att, sets, cfg.floods)
+        ee = e2e_trials(cq, frng, PT, adj, is_att, sets, att_sets, gcs=gcs)
+        eq, eqc = e2e_quarantine(cq, frng, PT, adj, is_att, sets, att_sets, quar, gcs=gcs)
         btw_att = np.nan                                   # insiders' share of betweenness in the true graph
         if is_att.any():
             import networkx as nx
@@ -518,8 +619,11 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                        verify_s=vtime.get(SPEC[m].view, np.nan) if SPEC[m].verify is True else np.nan,
                        n_att=int(is_att.sum()))
             for k in ("incl", "size", "cov", "qos", "fex", "fex_vic", "tpr", "ratio", "cap", "fex_auth", "f_on",
-                      "fex_wd", "tpr_wd") + tuple(p + t for t in TESTS for p in ("fex_", "tpr_")):
+                      "fex_wd", "tpr_wd", "fex_tr", "tpr_tr") + tuple(p + t for t in TESTS for p in ("fex_", "tpr_")):
                 row[k] = mean(k)
+            for k in ("q_tp", "q_fp", "q_na", "q_nh"):
+                row[k] = float(np.sum(a[k])) if a.get(k) else 0.0
+            row["act"] = bool(act)
             rows.append(row)
     return ({k: np.concatenate(v) for k, v in null.items()} if collect_null else rows)
 

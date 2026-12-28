@@ -36,6 +36,24 @@ OFAT = {
     "attack": ["A1", "A2", "A9", "A10a", "A10b", "A12", "A13", "A14", "PHY"], "sigma": [0.10], "f": [0, 2],
     "gamma": [1.0, 1.4], "flat": [True], "q_drop": [0.5], "n_obst": [8], "qmin": ["all"],
 }
+# ---- MDPI Drones extension: trust baselines, formations, gateway traffic, faster drones, attack onset
+DRONE_METHODS = ("OLSR", "OLSR-W", "OLSR-T", "OLSR-TM", "TOPO-OLSR", "OLSR-G")
+DRONE_ATTACKS = ["A1", "A2", "A9", "A10a", "A10b", "A12", "A13", "A14", "PHY"]
+
+
+def drone_ofat(group_r, dense):
+    form = dict(mobility="rpgm", group_r=group_r)
+    o = {"scenario": {"formation": form, "gcs": dict(traffic="gcs"), "mission": dict(form, traffic="gcs"),
+                      "mission_A15": dict(form, traffic="gcs", attack="A15", att_frac=0.2),
+                      "A15": dict(attack="A15", att_frac=0.2)},
+         "attack": DRONE_ATTACKS, "att_frac": [0.0, 0.05, 0.2, 0.3], "badmouth": [False], "trust_q": [1, 3],
+         "speed": [2.0, 4.0], "n": [100, 200] if dense else [100]}
+    return o
+
+
+ONSET = dict(obs="ru", onset=15, warmup=10, eval_every=1, rounds=60)
+ONSET_OFAT = lambda group_r: {"scenario": {"mission": dict(mobility="rpgm", group_r=group_r, traffic="gcs")}}
+
 METHODS = ("FLOOD", "OLSR", "GRR", "GRR2", "ILP", "SG", "TOPO-GRR", "GRR-W", "GT-R", "GT-V", "GT-noCM",
            "GeoTrust", "GeoTrust-noAuth", "GeoTrust-RILP", "GT+f0", "GT+noCM", "GT+fixF", "GT+", "GT+noWD",
            "GT+weak")
@@ -65,9 +83,17 @@ def configs(regime="default"):
                   "sens_ru_dense": (MAIN.with_(qmin="all", obs="ru"), SENS_OFAT),
                   "net_ru_sparse": (ZHOU_MAIN.with_(obs="ru"), NET_OFAT),
                   "net_ru_dense": (MAIN.with_(qmin="all", obs="ru"), NET_OFAT),
+                  "drones_sparse": (ZHOU_MAIN.with_(obs="ru"), drone_ofat(1.5, False)),
+                  "drones_dense": (MAIN.with_(qmin="all", obs="ru"), drone_ofat(1.15, True)),
+                  "onset_sparse": (ZHOU_MAIN.with_(**ONSET), ONSET_OFAT(1.5)),
+                  "onset_dense": (MAIN.with_(qmin="all", **ONSET), ONSET_OFAT(1.15)),
                   }.get(regime, (MAIN, OFAT))
     out = [("main", None, main)]
     for k, vals in ofat.items():
+        if isinstance(vals, dict):                 # named composite scenarios
+            for name, ovr in vals.items():
+                out.append((k, name, main.with_(**ovr)))
+            continue
         for v in vals:
             out.append((k, v, main.with_(**{k: v})))
     return out
@@ -117,7 +143,8 @@ if __name__ == "__main__":
                              "onesided_sparse", "onesided_dense",
                              "geo_sparse", "geo_dense", "ru_sparse", "ru_dense", "loss_sparse", "loss_dense",
                              "frame_sparse", "frame_dense", "abl_ru_sparse", "abl_ru_dense", "sens_ru_sparse",
-                             "sens_ru_dense", "net_ru_sparse", "net_ru_dense"])
+                             "sens_ru_dense", "net_ru_sparse", "net_ru_dense",
+                             "drones_sparse", "drones_dense", "onset_sparse", "onset_dense"])
     ap.add_argument("--n200", choices=["include", "skip", "only"], default="include",
                     help="N=200 runs need ~2.3 GB each: run them separately with few workers")
     a = ap.parse_args()
@@ -135,7 +162,7 @@ if __name__ == "__main__":
             json.dump(db, open(CALIB_FILE, "w"), indent=1)          # checkpoint every calibration
             print(f"[calib] {k} {json.dumps({x: round(y, 3) for x, y in tau.items()})}", flush=True)
     # N=200 is a scaling check: 10 seeds; everything else a.seeds
-    methods = (ABL_METHODS if a.regime.startswith("abl") else SENS_METHODS if a.regime.startswith(("sens", "blame", "onesided", "geo"))
+    methods = (DRONE_METHODS if a.regime.startswith(("drones", "onset")) else ABL_METHODS if a.regime.startswith("abl") else SENS_METHODS if a.regime.startswith(("sens", "blame", "onesided", "geo"))
                else NET_METHODS if a.regime.startswith(("net", "loss", "frame"))
                else RFC_METHODS if a.regime.startswith(("rfc", "ru_")) else METHODS)
     jobs = [(f, l, c.with_(seed=s), db[c.key()], parts, methods) for f, l, c in cfgs

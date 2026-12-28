@@ -51,6 +51,16 @@ class Config:
     fresh_w: int = 2            # periods a received RU stays usable at a verifier (after the TESLA period)
     persist: int = 6            # consecutive periods a one-sided claim must persist to become evidence (2*(claim_ttl+1))
     frame_k: int = 3            # A15 coordinated framing: insiders per group lying to one shared honest victim
+    # ---- Drones extension (defaults reproduce v1.1.0)
+    mobility: str = "rwp"       # "rwp": 3D random waypoint | "rpgm": 3D reference-point group mobility (formations)
+    groups: int = 5             # rpgm: number of formations
+    group_r: float = 0.75       # rpgm: formation radius in units of rc
+    traffic: str = "pairs"      # "pairs": random honest pairs | "gcs": telemetry to / commands from a gateway drone
+    onset: int = 0              # round at which insiders start to attack (honest before; 0 = from the start)
+    badmouth: bool = True       # trust baselines: insiders bad-mouth honest neighbours and ballot-stuff each other
+    trust_th: float = 0.5       # trust baselines: conviction threshold on the expected reputation
+    trust_dev: float = 0.3      # trust baselines: deviation test for second-hand ratings (CONFIDANT-style)
+    trust_q: int = 2            # robust trust baseline: minimum number of raters with evidence
     seed: int = 0
     device: str = "cuda:0"
 
@@ -58,6 +68,7 @@ class Config:
         """Signature used for the attack-free calibration of verification thresholds."""
         return (f"n{self.n}_rc{self.rc}_v{self.speed}_s{self.sigma}_d{self.mean_degree}_flat{int(self.flat)}"
                 + (f"_obst{self.n_obst}" if self.n_obst else "")
+                + (f"_rpgm{self.groups}r{self.group_r}" if self.mobility == "rpgm" else "")
                 + (f"_ru{self.ru_loss}_b{self.ru_burst}_t{self.claim_ttl}_w{self.fresh_w}" if self.obs == "ru" else ""))
 
     def asdict(self):

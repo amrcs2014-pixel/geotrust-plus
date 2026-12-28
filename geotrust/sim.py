@@ -65,6 +65,55 @@ class World:
                 lo[2], size[2] = -1.0, self.zmax + 2.0
             self.boxes.append((lo, lo + size))
         self.nlos = np.zeros((n, n), bool)
+        # Drones extension: 3D reference-point group mobility (RPGM). Every formation follows a reference point
+        # that moves by random waypoint at <= 0.7 v_max; members jitter around it at <= 0.3 v_max inside a ball of
+        # radius group_r * rc, so that no agent exceeds v_max (the kinematic gate stays valid). Drawn after all
+        # v1.1.0 draws, so that the default random-waypoint runs are reproduced exactly.
+        if cfg.mobility == "rpgm":
+            g = max(1, cfg.groups)
+            self.gid = np.arange(n) % g
+            self.gR = cfg.group_r * cfg.rc
+            self.ref, self.refwp = self._ref_points(g), self._ref_points(g)
+            self.refspd = rng.uniform(0.5, 1.0, g) * 0.7 * cfg.speed
+            self.off = self._ball(n)
+            self.pos = self.ref[self.gid] + self.off
+
+    def _ref_points(self, k):
+        m = min(self.gR, 0.45 * self.L)
+        p = self.rng.uniform(m, self.L - m, (k, 3))
+        p[:, 2] = self.rng.uniform(0, self.zmax, k) if self.cfg.flat else self.rng.uniform(m, self.L - m, k)
+        return p
+
+    def _ball(self, k):
+        v = self.rng.normal(size=(k, 3))
+        v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
+        v *= self.gR * self.rng.random((k, 1)) ** (1 / 3)
+        if self.cfg.flat:
+            v[:, 2] *= 0.1
+        return v
+
+    def _step_rpgm(self):
+        c = self.cfg
+        d = self.refwp - self.ref
+        dist = np.linalg.norm(d, axis=1)
+        arrive = dist < self.refspd * c.T
+        if arrive.any():
+            self.refwp[arrive] = self._ref_points(int(arrive.sum()))
+            d = self.refwp - self.ref
+            dist = np.linalg.norm(d, axis=1)
+        self.ref = self.ref + d / np.maximum(dist, 1e-9)[:, None] * self.refspd[:, None] * c.T
+        j = self.rng.normal(size=self.off.shape)
+        j /= np.maximum(np.linalg.norm(j, axis=1, keepdims=True), 1e-9)
+        off = self.off + j * self.rng.uniform(0, 0.3 * c.speed, (c.n, 1)) * c.T
+        r = np.linalg.norm(off, axis=1, keepdims=True)
+        off = np.where(r > self.gR, off * self.gR / np.maximum(r, 1e-9), off)
+        if c.flat:
+            off[:, 2] = np.clip(off[:, 2], -0.1 * self.gR, 0.1 * self.gR)
+        self.off = off
+        new = self.ref[self.gid] + self.off
+        self.vel = (new - self.pos) / c.T
+        self.pos = new
+        self.round += 1
 
     def _uniform(self, k):
         p = self.rng.uniform(0, self.L, (k, 3))
@@ -74,6 +123,8 @@ class World:
     # ------------------------------------------------------------------ mobility
     def step(self):
         c = self.cfg
+        if c.mobility == "rpgm":
+            return self._step_rpgm()
         d = self.wp - self.pos
         dist = np.linalg.norm(d, axis=1)
         arrive = dist < self.spd * c.T
