@@ -63,6 +63,9 @@ with `PYTHONPATH=.`):
 |---|---|---|---|
 | **Drones version (v1.2.0):** main results, trust baselines, mission scenarios, attacks, insider fraction, speed, swarm size; all macros, tables and figures | `grid_drones_sparse.parquet`, `grid_drones_dense.parquet` | `drones_analysis.py` | `run_grid.py --regime drones_sparse` / `drones_dense` (see `run_drones_campaigns.sh`) |
 | **Drones version:** detection after a mid-mission attack onset | `grid_onset_sparse.parquet`, `grid_onset_dense.parquet` | `drones_analysis.py` | `run_grid.py --regime onset_sparse` / `onset_dense` |
+| **Drones revision (v1.2.1, default `DRONES_REV=2`):** main grid, onset, 60 s missions, trust-parameter and ranging-noise sweeps with the windowed watchdog | `grid_drones2_*`, `grid_onset2_*`, `grid_long_*`, `grid_trust_*`, `grid_sind_*` | `drones_analysis.py` | `run_rev3_campaigns.sh` (`run_grid.py --regime drones2_sparse`, `onset2_*`, `long_*`, `trust_*`, `sind_*`) |
+| **Drones revision:** watchdog flag rule (tuning seeds 100-102) | `diag_wd.parquet` (`diag_wd_r1.parquet`: first run on seeds 0-2) | `drones_analysis.py` | `diag_wd.py --seed0 100` |
+| **Drones revision:** ns-3 delay and control overhead | `ns3_delay.csv` | `drones_analysis.py` | `ns3/geo_campaign7_delay.sh` |
 | Critique of ranging-integrated relay selection | `grid_zhou.parquet` | `zhou_analysis.py`, `figures_final.py` | `run_grid.py --regime zhou` |
 | Critique in ns-3 (GRR vs RFC 3626) | `ns3_qall_full.csv` | `ns3_critique_analysis.py` | `ns3/geo_campaign3.sh` |
 | Main results, attacks, insider fraction, robustness (faithful observation model) | `grid_ru_sparse.parquet`, `grid_ru_dense.parquet` | `main_numbers.py`, `ru_analysis.py`, `figures_final.py` | `run_grid.py --regime ru_sparse` / `ru_dense` |
@@ -129,6 +132,16 @@ that the patch applied to the `ns-3.48` tag reproduces the patched sources byte 
 
 ## Changes
 
+- **v1.2.1** (revision of the *Drones* version after an internal strict review):
+  - windowed watchdog options `wd_win`, `wd_hold`, `wd_robust` (Jensen-corrected expected loss plus a systematic
+    variance term) and `wd_k` (consecutive failures; default 1); the revision campaigns use `wd_win=2`, `wd_hold=10`,
+    `wd_z=4.5`, `wd_robust=True`, chosen on tuning seeds 100-102 (`scripts/diag_wd.py`);
+  - attack A16 (insider forges its own DS-TWR timestamps), one-hop consistency check `geotrust/geomcheck.py`
+    (scheme `OLSR-GM`, thresholds in `eval/calibration_ml.json`);
+  - campaigns `drones2_*`, `onset2_*`, `long_*` (60 s missions, 20 seeds), `trust_*` (trust-baseline parameters),
+    `sind_*` (ranging noise 1-5 cm); ns-3 delay campaign `ns3/geo_campaign7_delay.sh`;
+  - `drones_analysis.py` defaults to the revision campaigns (`DRONES_REV=2`); `DRONES_REV=` reproduces v1.2.0.
+  Defaults of `Config` are unchanged, so v1.2.0 and v1.1.0 results reproduce exactly.
 - **v1.2.0** (drone-swarm evaluation for the MDPI *Drones* version):
   - recommendation-based trust baselines `OLSR-T` (beta reputation, ratings weighted by trust in the recommender,
     CONFIDANT-style deviation test) and `OLSR-TM` (upper-median aggregation with a quorum `trust_q`); insiders
@@ -153,5 +166,4 @@ that the patch applied to the `ns-3.48` tag reproduces the patched sources byte 
 
 ## Citation
 
-See `CITATION.cff`. Please cite the paper and the archived version of this repository: Zenodo, doi:10.5281/zenodo.25732857 (version 1.2.0); version 1.1.0: doi:10.5281/zenodo.23612853; all versions:
-doi:10.5281/zenodo.23112411.
+See `CITATION.cff`. Please cite the paper and the archived version of this repository (all versions: doi:10.5281/zenodo.23112411); version 1.2.0: doi:10.5281/zenodo.25732857; version 1.1.0: doi:10.5281/zenodo.23612853.

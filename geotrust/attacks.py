@@ -23,7 +23,12 @@ from .config import ATTACK_TYPES
 #      adjacent to the most group members and every adjacent member reports its distance to it 50% too long
 #      (a disagreement edge at the victim; truthful otherwise).  With frame_k > coll_f the group violates the
 #      collusion bound of Proposition 2 and can frame the victim; with frame_k <= coll_f it cannot.
-EXTRA_TYPES = ("A12", "A13", "A14", "A15")
+# A16 timestamp forger (distance fraud, Drones revision): the insider manipulates its OWN DS-TWR timestamps (claims a
+#      longer reply time), so BOTH ends of each of its real links compute the same shortened distance and no
+#      reciprocity disagreement arises.  Smooth shrink factor 1 - 0.4*smoothstep((d - rc/4)/(rc/2)) (0.6 d for
+#      d >= 3rc/4) so that per-period changes stay below the kinematic gate.  Applied to the shared exchange like the
+#      PHY attacks; the insider's RU is otherwise truthful.  Only real links can be shortened this way.
+EXTRA_TYPES = ("A12", "A13", "A14", "A15", "A16")
 from .sim import plr
 
 
@@ -65,6 +70,7 @@ class Adversary:
         g = max(1, getattr(cfg, "frame_k", 3))
         self.groups = [fr[j:j + g] for j in range(0, len(fr), g)]
         self.phy = cfg.attack in ("PHY", "all") and k > 0
+        self.ts_forgers = np.array([a for a in self.ids if self.types[a] == "A16"], int)
         self.fake = {}          # A2: fixed fake claims per attacker {u: d}
         self.victims = set()    # A15: honest agents targeted in the current period
 
@@ -74,6 +80,13 @@ class Adversary:
         honest = ~self.is_att
 
         def hook(shared, adj):
+            if self.ts_forgers.size:                  # A16: both ends compute the forged (shortened) distance
+                shared = shared.copy()
+                for a in self.ts_forgers:
+                    nb = np.flatnonzero(adj[a])
+                    d = shared[a, nb]
+                    x = np.clip((d - rc / 4) / (rc / 2), 0.0, 1.0)
+                    shared[a, nb] = shared[nb, a] = d * (1 - 0.4 * x * x * (3 - 2 * x))
             if not self.phy:
                 return shared
             s = shared.copy()

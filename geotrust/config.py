@@ -34,6 +34,11 @@ class Config:
     strong_frac: float = 0.7    # one-sided claims shorter than strong_frac*rc blame the claimant
     wd_msgs: int = 25           # data broadcasts per verifier per watchdog window (20 ms period)
     wd_z: float = 3.5           # watchdog conviction threshold (one-sided z)
+    wd_win: float = 0.0         # watchdog evidence memory [s]: counts fade by exp(-dt/wd_win) per window (0 = cumulative, v1.x)
+    wd_hold: float = 0.0        # watchdog flag lifetime [s] after the last failing test (0 = permanent, v1.x)
+    wd_k: int = 1               # watchdog: consecutive failing window tests needed to set a flag (1 = v1.x)
+    wd_robust: bool = False     # watchdog expectation: Jensen-corrected (1-e)^2 and its estimation error as a systematic
+                                # variance term (False = v1.x test)
     tau_scale: float = 1.0      # sensitivity study: multiplies every calibrated verification threshold
     att_place: str = "random"   # insider placement: random | degree | betweenness (targeted, on the initial graph)
     blame: str = "threshold"    # reciprocity blame: "threshold" (order-independent, degree >= coll_f+1) | "greedy" (v1.0 cover)
@@ -61,12 +66,15 @@ class Config:
     trust_th: float = 0.5       # trust baselines: conviction threshold on the expected reputation
     trust_dev: float = 0.3      # trust baselines: deviation test for second-hand ratings (CONFIDANT-style)
     trust_q: int = 2            # robust trust baseline: minimum number of raters with evidence
+    trust_nmin: float = 10.0    # trust baselines: faded observations needed before a rating counts as evidence
+    bm_scale: float = 1.0       # trust baselines: strength of bad-mouthing / ballot-stuffing (1 = full faded history)
     seed: int = 0
     device: str = "cuda:0"
 
     def key(self):
         """Signature used for the attack-free calibration of verification thresholds."""
         return (f"n{self.n}_rc{self.rc}_v{self.speed}_s{self.sigma}_d{self.mean_degree}_flat{int(self.flat)}"
+                + (f"_si{self.sigma_ind}" if self.sigma_ind != 0.01 else "")
                 + (f"_obst{self.n_obst}" if self.n_obst else "")
                 + (f"_rpgm{self.groups}r{self.group_r}" if self.mobility == "rpgm" else "")
                 + (f"_ru{self.ru_loss}_b{self.ru_burst}_t{self.claim_ttl}_w{self.fresh_w}" if self.obs == "ru" else ""))

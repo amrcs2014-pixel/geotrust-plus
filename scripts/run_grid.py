@@ -54,6 +54,34 @@ def drone_ofat(group_r, dense):
 ONSET = dict(obs="ru", onset=15, warmup=10, eval_every=1, rounds=60)
 ONSET_OFAT = lambda group_r: {"scenario": {"mission": dict(mobility="rpgm", group_r=group_r, traffic="gcs")}}
 
+# ---- Drones revision (strict review): windowed robust watchdog for every scheme that overhears (WD, trust, G+),
+#      the timestamp forger A16 with the one-hop geometric check (OLSR-GM), and 60 s missions (steady state)
+# first revision run (archived as *_wd2h30): dict(wd_win=2.0, wd_hold=30.0, wd_robust=True). In 60 s dense missions its
+# 30 s hold turned rare single-test failures into 4-13% honest flags; z=4.5 with a 10 s hold controls the false-alarm
+# rate over the ~20 tests inside one hold time (chosen on tuning seeds 100-102, scripts/diag_wd.py)
+WD2 = dict(wd_win=2.0, wd_hold=10.0, wd_z=4.5, wd_robust=True)
+DRONE2_METHODS = DRONE_METHODS     # OLSR-GM (geomcheck.py) was tried and dropped: see the revision notes
+
+
+def drone2_ofat(group_r, dense):
+    o = drone_ofat(group_r, dense)
+    o["attack"] = DRONE_ATTACKS + ["A16"]
+    return o
+
+
+def long_ofat(group_r):
+    form = dict(mobility="rpgm", group_r=group_r)
+    return {"scenario": {"mission": dict(form, traffic="gcs"),
+                         "mission_A15": dict(form, traffic="gcs", attack="A15", att_frac=0.2)},
+            "att_frac": [0.2], "speed": [4.0], "attack": ["A10b", "A16"], "q_drop": [0.5]}
+
+
+# M4: fairness of the trust baselines -- conviction threshold, deviation test, evidence threshold, milder bad-mouthing
+TRUST_METHODS = ("OLSR-W", "OLSR-T", "OLSR-TM", "OLSR-G")
+TRUST_OFAT = {"trust_th": [0.3, 0.4, 0.6], "trust_dev": [0.15, 0.5], "trust_nmin": [5.0, 20.0], "bm_scale": [0.1, 0.3],
+              "badmouth": [False]}
+
+
 METHODS = ("FLOOD", "OLSR", "GRR", "GRR2", "ILP", "SG", "TOPO-GRR", "GRR-W", "GT-R", "GT-V", "GT-noCM",
            "GeoTrust", "GeoTrust-noAuth", "GeoTrust-RILP", "GT+f0", "GT+noCM", "GT+fixF", "GT+", "GT+noWD",
            "GT+weak")
@@ -87,6 +115,16 @@ def configs(regime="default"):
                   "drones_dense": (MAIN.with_(qmin="all", obs="ru"), drone_ofat(1.15, True)),
                   "onset_sparse": (ZHOU_MAIN.with_(**ONSET), ONSET_OFAT(1.5)),
                   "onset_dense": (MAIN.with_(qmin="all", **ONSET), ONSET_OFAT(1.15)),
+                  "drones2_sparse": (ZHOU_MAIN.with_(obs="ru", **WD2), drone2_ofat(1.5, False)),
+                  "drones2_dense": (MAIN.with_(qmin="all", obs="ru", **WD2), drone2_ofat(1.15, True)),
+                  "onset2_sparse": (ZHOU_MAIN.with_(**ONSET, **WD2), ONSET_OFAT(1.5)),
+                  "onset2_dense": (MAIN.with_(qmin="all", **ONSET, **WD2), ONSET_OFAT(1.15)),
+                  "sind_sparse": (ZHOU_MAIN.with_(obs="ru", **WD2), {"sigma_ind": [0.02, 0.05]}),
+                  "sind_dense": (MAIN.with_(qmin="all", obs="ru", **WD2), {"sigma_ind": [0.02, 0.05]}),
+                  "trust_sparse": (ZHOU_MAIN.with_(obs="ru", **WD2), TRUST_OFAT),
+                  "trust_dense": (MAIN.with_(qmin="all", obs="ru", **WD2), TRUST_OFAT),
+                  "long_sparse": (ZHOU_MAIN.with_(obs="ru", rounds=600, **WD2), long_ofat(1.5)),
+                  "long_dense": (MAIN.with_(qmin="all", obs="ru", rounds=600, **WD2), long_ofat(1.15)),
                   }.get(regime, (MAIN, OFAT))
     out = [("main", None, main)]
     for k, vals in ofat.items():
@@ -144,7 +182,10 @@ if __name__ == "__main__":
                              "geo_sparse", "geo_dense", "ru_sparse", "ru_dense", "loss_sparse", "loss_dense",
                              "frame_sparse", "frame_dense", "abl_ru_sparse", "abl_ru_dense", "sens_ru_sparse",
                              "sens_ru_dense", "net_ru_sparse", "net_ru_dense",
-                             "drones_sparse", "drones_dense", "onset_sparse", "onset_dense"])
+                             "drones_sparse", "drones_dense", "onset_sparse", "onset_dense",
+                             "drones2_sparse", "drones2_dense", "onset2_sparse", "onset2_dense",
+                             "long_sparse", "long_dense", "trust_sparse", "trust_dense",
+                             "sind_sparse", "sind_dense"])
     ap.add_argument("--n200", choices=["include", "skip", "only"], default="include",
                     help="N=200 runs need ~2.3 GB each: run them separately with few workers")
     a = ap.parse_args()
@@ -162,7 +203,9 @@ if __name__ == "__main__":
             json.dump(db, open(CALIB_FILE, "w"), indent=1)          # checkpoint every calibration
             print(f"[calib] {k} {json.dumps({x: round(y, 3) for x, y in tau.items()})}", flush=True)
     # N=200 is a scaling check: 10 seeds; everything else a.seeds
-    methods = (DRONE_METHODS if a.regime.startswith(("drones", "onset")) else ABL_METHODS if a.regime.startswith("abl") else SENS_METHODS if a.regime.startswith(("sens", "blame", "onesided", "geo"))
+    rev2 = a.regime.startswith(("drones2", "onset2", "long"))
+    methods = (("OLSR", "OLSR-W", "OLSR-G") if a.regime.startswith("sind") else
+               TRUST_METHODS if a.regime.startswith("trust") else DRONE2_METHODS if rev2 else DRONE_METHODS if a.regime.startswith(("drones", "onset")) else ABL_METHODS if a.regime.startswith("abl") else SENS_METHODS if a.regime.startswith(("sens", "blame", "onesided", "geo"))
                else NET_METHODS if a.regime.startswith(("net", "loss", "frame"))
                else RFC_METHODS if a.regime.startswith(("rfc", "ru_")) else METHODS)
     jobs = [(f, l, c.with_(seed=s), db[c.key()], parts, methods) for f, l, c in cfgs

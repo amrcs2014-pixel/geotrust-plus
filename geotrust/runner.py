@@ -8,6 +8,7 @@ from .attacks import Adversary
 from .obs import Observation
 from .verify import Verifier, TESTS
 from . import mpr
+from .geomcheck import ml_scores
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Spec:
     wd: bool = False             # data-plane watchdog
     strong: object = None        # override strong_frac (None = cfg)
     corroborate: bool = False
+    ml: bool = False             # one-hop geometric (Cayley-Menger) check against distance fraud (A16)
     trust: str = ""              # "" | "w": beta reputation, recommendations weighted by recommender trust and filtered by a
                                  # deviation test (Ganeriwal-Srivastava / CONFIDANT style) | "m": robust median of ratings
 
@@ -58,6 +60,8 @@ SPEC = {
     "OLSR-GnoAuth": Spec(view="gated", verify=True, alg="olsr", wd=True, strong=1.0, cm=False),  # no TESLA lag
     # ---- Drones extension: recommendation-based trust baselines on RFC 3626 (first-hand overhearing + second-hand ratings)
     "OLSR-T": Spec(alg="olsr", trust="w"),
+    # ---- Drones revision: GeoTrust+ with the one-hop geometric check (needs tau["ML"], see calib.get_tau_ml)
+    "OLSR-GM": Spec(view="lag", verify=True, alg="olsr", wd=True, strong=1.0, cm=False, ml=True),
     "OLSR-TM": Spec(alg="olsr", trust="m"),
 }
 METHODS = tuple(SPEC)
@@ -263,7 +267,7 @@ def trust_convict(cfg, mode, st, i, G1, adj, is_att, act, B):
     mode "m": upper median of the expected reputations of all raters with evidence, and at least trust_q raters
     (robust aggregation with a quorum)."""
     out = np.zeros(G1.size, bool)
-    th, dev, nmin = cfg.trust_th, cfg.trust_dev, 10.0
+    th, dev, nmin = cfg.trust_th, cfg.trust_dev, getattr(cfg, "trust_nmin", 10.0)
     for c, v in enumerate(G1):
         v = int(v)
         a0, b0 = st.get((int(i), v), (0.0, 0.0))
@@ -303,7 +307,7 @@ class RunTimeout(Exception):
     pass
 
 
-def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
+def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None, ml_null=False):
     t_start = time.time()
     rng = np.random.default_rng(cfg.seed)
     world = World(cfg, rng)
@@ -313,16 +317,18 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
     vrng = np.random.default_rng(cfg.seed + 20_000)
     frng = np.random.default_rng(cfg.seed + 30_000)
     wrng = np.random.default_rng(cfg.seed + 40_000)
+    mrng = np.random.default_rng(cfg.seed + 60_000)       # geometric check (separate stream)
     n, is_att = cfg.n, adv.is_att
     honest_ids = np.flatnonzero(~is_att)
     hist = []
     rows, null = [], {}
     wd_state = {m: {} for m in methods if SPEC[m].wd}      # (i,v) -> [k_obs, mu, var]
-    wd_flag = {m: set() for m in methods if SPEC[m].wd}
+    wd_flag = {m: {} for m in methods if SPEC[m].wd}       # (i,v) -> round of the last failing test
+    wd_run = {m: {} for m in methods if SPEC[m].wd}        # (i,v) -> consecutive failing tests (wd_k)
     tr_state = {m: {} for m in methods if SPEC[m].trust}   # (i,v) -> [alpha, beta] (trust baselines)
     msgs = max(1, int(round(cfg.wd_msgs * cfg.eval_every / 5)))   # overheard data frames per evaluation window
     lam = 0.9 ** (cfg.eval_every / 5)                              # reputation fading per window
-    B_bad = msgs / (1 - 0.9)                                       # insiders claim a full faded history
+    B_bad = getattr(cfg, "bm_scale", 1.0) * msgs / (1 - 0.9)       # insiders claim a full faded history (x bm_scale)
     gcs = int(honest_ids[0]) if honest_ids.size else None          # gateway drone (traffic="gcs")
     prev_sets = {}
     for r in range(cfg.rounds):
@@ -396,6 +402,10 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                         null.setdefault(k, []).append(np.array([st[k] for st in out_i.values()], np.float32))
                     null.setdefault("R", []).append(np.array([e[2] for el in edges_i.values() for e in el
                                                               if np.isfinite(e[2])], np.float32))
+                    if ml_null:
+                        sc = ml_scores(int(i), np.flatnonzero(~np.isnan(own_ru[i])), own_ru[i], VI[int(i)][0],
+                                       VI[int(i)][3], cfg.coll_f, ver.sig, ver.dev, mrng)
+                        null.setdefault("ML", []).append(np.array(list(sc.values()), np.float32))
                 continue
         for vw in need:
             CD, CP = views[vw]
@@ -412,6 +422,16 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
             continue
         # ---------------- watchdog: overhearing during the window since the last evaluation
         for m in wd_state:
+            if cfg.wd_win > 0:                     # sliding (exponentially faded) evidence window
+                lw = float(np.exp(-cfg.eval_every * cfg.T / cfg.wd_win))
+                for st in wd_state[m].values():
+                    st[0] *= lw
+                    st[1] *= lw
+                    st[2] *= lw
+                    st[3] *= lw
+            if cfg.wd_hold > 0:                    # flags expire wd_hold after the last failing test
+                hold_r = cfg.wd_hold / cfg.T
+                wd_flag[m] = {k: t for k, t in wd_flag[m].items() if r - t <= hold_r}
             for i, S in prev_sets.get(m, {}).items():
                 for v in S:
                     if not adj[i, v]:
@@ -419,13 +439,24 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                     p_true = (1 - PT[i, v]) * (1 - PT[v, i]) * (1 - cq.q_drop * is_att[v])
                     k = wrng.binomial(msgs, p_true)
                     e = world.ewma[i, v]
-                    p_exp = (1 - (e if not np.isnan(e) else 0.0)) ** 2
-                    st = wd_state[m].setdefault((i, v), [0.0, 0.0, 0.0])
+                    e = e if not np.isnan(e) else 0.0
+                    p_exp = (1 - e) ** 2
+                    st = wd_state[m].setdefault((i, v), [0.0, 0.0, 0.0, 0.0])
+                    if cfg.wd_robust:
+                        # EWMA estimate e of the loss rate: Var(e) ~ alpha/(2-alpha) e(1-e); E[(1-e)^2] = (1-p)^2 + Var(e)
+                        v_e = cfg.alpha / (2 - cfg.alpha) * e * (1 - e)
+                        p_exp = max(p_exp - v_e, 0.0)
+                        st[3] += msgs * 2 * (1 - e) * np.sqrt(v_e)     # systematic error of the expectation (adds linearly)
                     st[0] += k
                     st[1] += msgs * p_exp
                     st[2] += msgs * p_exp * (1 - p_exp)
-                    if st[1] >= 10 and (st[0] - st[1]) / np.sqrt(st[2] + 1.0) < -cfg.wd_z:
-                        wd_flag[m].add((i, v))
+                    if st[1] >= 10 and (st[0] - st[1]) / np.sqrt(st[2] + st[3] ** 2 + 1.0) < -cfg.wd_z:
+                        c = wd_run[m].get((i, v), 0) + 1
+                        wd_run[m][(i, v)] = c
+                        if c >= cfg.wd_k:
+                            wd_flag[m][(i, v)] = r
+                    else:
+                        wd_run[m].pop((i, v), None)
         # ---------------- trust baselines: first-hand evidence from overhearing the agent's own relays
         for m in tr_state:
             st_m = tr_state[m]
@@ -476,6 +507,7 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
             U_true = np.flatnonzero(adj[hv].any(0) & ~adj[i] & ~is_att)
             U_true = U_true[U_true != i]
             Pt_iv = PT[i]
+            ml_i = None
             if ob is not None:
                 CDi, CPi, CRi, known_i = VI[int(i)][:4]
                 vs_i, vs_g, t0 = None, None, time.perf_counter()
@@ -503,6 +535,16 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                             exc, fl, drops = ver.exclude(i, G1, *vs_i, use_cm=False, strong=sp.strong)
                     else:
                         exc, fl, drops = ver.exclude(i, G1, *vstats[sp.view], use_cm=sp.cm, strong=sp.strong)
+                    if sp.ml and ob is not None and "ML" in (ver.tau or {}):
+                        if ml_i is None:
+                            ml_i = ml_scores(int(i), np.flatnonzero(~np.isnan(own_ru[i])), own_ru[i], CDi, known_i,
+                                             cfg.coll_f, ver.sig, ver.dev, mrng)
+                        mlx = np.array([ml_i.get(int(v), -np.inf) > ver.tau["ML"] for v in G1])
+                        if (~is_att[G1]).any():
+                            put(m, "fex_ml", float(mlx[~is_att[G1]].mean()))
+                        if is_att[G1].any():
+                            put(m, "tpr_ml", float(mlx[is_att[G1]].mean()))
+                        exc = exc | mlx
                     qx = exc.copy()
                     evidence = bool(exc.any() or drops)
                     if sp.view == "lag" or ob is not None:   # (faithful model: no usable RU of v yet)
@@ -619,7 +661,7 @@ def run(cfg: Config, tau=None, collect_null=False, methods=CORE, budget_s=None):
                        verify_s=vtime.get(SPEC[m].view, np.nan) if SPEC[m].verify is True else np.nan,
                        n_att=int(is_att.sum()))
             for k in ("incl", "size", "cov", "qos", "fex", "fex_vic", "tpr", "ratio", "cap", "fex_auth", "f_on",
-                      "fex_wd", "tpr_wd", "fex_tr", "tpr_tr") + tuple(p + t for t in TESTS for p in ("fex_", "tpr_")):
+                      "fex_wd", "tpr_wd", "fex_tr", "tpr_tr", "fex_ml", "tpr_ml") + tuple(p + t for t in TESTS for p in ("fex_", "tpr_")):
                 row[k] = mean(k)
             for k in ("q_tp", "q_fp", "q_na", "q_nh"):
                 row[k] = float(np.sum(a[k])) if a.get(k) else 0.0

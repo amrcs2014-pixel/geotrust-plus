@@ -45,3 +45,30 @@ def get_tau(cfg, seeds=10):
         with open(CALIB_FILE, "w") as fh:
             json.dump(db, fh, indent=1)
     return db[k]
+
+
+ML_FILE = os.path.join(os.path.dirname(__file__), "..", "eval", "calibration_ml.json")
+
+
+def calibrate_ml(cfg, seeds=10, alpha=ALPHA):
+    """Attack-free threshold of the one-hop geometric check (geomcheck.py), quantile 1 - alpha/4 of the
+    per-(verifier, neighbour) scores; seeds 100000+ as for the other thresholds."""
+    x = []
+    for s in range(seeds):
+        r = run(cfg.with_(att_frac=0.0, attack="none", seed=100_000 + s), collect_null=True, ml_null=True)
+        if "ML" in r:
+            x.append(r["ML"][~np.isnan(r["ML"])])
+    x = np.concatenate(x) if x else np.zeros(0)
+    return float(np.quantile(x, 1 - alpha / len(TESTS))) if x.size else float("inf")
+
+
+def get_tau_ml(cfg, seeds=10):
+    db = json.load(open(ML_FILE)) if os.path.exists(ML_FILE) else {}
+    k = cfg.key()
+    if k not in db:
+        val = calibrate_ml(cfg, seeds)
+        db = json.load(open(ML_FILE)) if os.path.exists(ML_FILE) else {}
+        db[k] = val
+        with open(ML_FILE, "w") as fh:
+            json.dump(db, fh, indent=1)
+    return db[k]

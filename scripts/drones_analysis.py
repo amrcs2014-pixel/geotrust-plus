@@ -9,6 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 R = "eval/results"
+REV = os.environ.get("DRONES_REV", "2")        # "2": revision campaigns (windowed robust watchdog, A16); "": v1.2.0
 OUT = os.environ.get("DRONES_OUT", "eval/drones")
 M = ["OLSR", "OLSR-W", "OLSR-T", "OLSR-TM", "TOPO-OLSR", "OLSR-G"]
 LAB = {"OLSR": "OLSR", "OLSR-W": "Watchdog", "OLSR-T": "Trust (weighted)", "OLSR-TM": "Trust (robust)",
@@ -169,7 +170,7 @@ def tab_block(spec, dsets, cols, caption, label, fname, metric_cols=("pdr", "hfp
 
 # ------------------------------------------------------------------ figures
 def fig_attacks(dsets):
-    atk = ["A1", "A2", "A9", "A10a", "A10b", "A12", "A13", "A14", "PHY"]
+    atk = ["A1", "A2", "A9", "A10a", "A10b", "A12", "A13", "A14", "PHY"] + (["A16"] if REV else [])
     fig, axes = plt.subplots(len(dsets), 1, figsize=(7.2, 2.5 * len(dsets)), sharex=True)
     axes = np.atleast_1d(axes)
     w = 0.13
@@ -265,7 +266,8 @@ CELLN = {("main", "None"): "Main", ("scenario", "formation"): "Form", ("scenario
          ("att_frac", "0.0"): "Fzero", ("att_frac", "0.05"): "Ffive", ("att_frac", "0.2"): "Ftwenty",
          ("att_frac", "0.3"): "Fthirty", ("attack", "A1"): "Aone", ("attack", "A2"): "Atwo", ("attack", "A9"): "Anine",
          ("attack", "A10a"): "Atena", ("attack", "A10b"): "Atenb", ("attack", "A12"): "Atwelve",
-         ("attack", "A13"): "Athirteen", ("attack", "A14"): "Afourteen", ("attack", "PHY"): "Aphy"}
+         ("attack", "A13"): "Athirteen", ("attack", "A14"): "Afourteen", ("attack", "PHY"): "Aphy",
+         ("attack", "A16"): "Asixteen", ("q_drop", "0.5"): "Grey"}
 MK = {"OLSR": "Olsr", "OLSR-W": "Wd", "OLSR-T": "Tw", "OLSR-TM": "Tm", "TOPO-OLSR": "Topo", "OLSR-G": "Gt"}
 
 
@@ -292,10 +294,235 @@ def all_macros(reg, d):
                 macro(f"{r}{c}P{k}", "p<10^{-4}" if p < 1e-4 else f"p={p:.3f}" if p < 0.05 else f"p={p:.2f}")
 
 
+LONG_CELLS = [("Random waypoint, random pairs", "main", None, "Main"), ("Mission (formation + gateway)", "scenario",
+               "mission", "Mis"), ("Mission, framing A15, 20\\%", "scenario", "mission_A15", "MisF"),
+              ("20\\% insiders", "att_frac", "0.2", "Ftwenty"), ("$v_{\\max}=4$\\,m/s", "speed", "4.0", "Vfour"),
+              ("Grey hole ($q_{\\rm drop}=0.5$)", "q_drop", "0.5", "Grey"), ("Adaptive liar A10b", "attack", "A10b", "Atenb"),
+              ("Timestamp forgery A16", "attack", "A16", "Asixteen")]
+WINDOWS = (("Early", 10, 40), ("Steady", 200, 600))     # rounds: 1-4 s (as the main campaign) and 20-60 s
+
+
+def long_analysis():
+    """60 s missions: delivery and honest conviction in the first seconds versus the steady state (20-60 s)."""
+    LM = ["OLSR", "OLSR-W", "OLSR-TM", "OLSR-G"]
+    dl = [(n, load(f"long_{n.lower()}")) for n in ("Sparse", "Dense")]
+    dl = [(n, d) for n, d in dl if len(d)]
+    if not dl:
+        return
+    rows, agg = [], {}
+    for lab, fac, lev, c in LONG_CELLS:
+        line = [lab]
+        for reg, d in dl:
+            x = cell(d, fac, lev)
+            for w, lo, hi in WINDOWS:
+                s = summ(x[(x["round"] >= lo) & (x["round"] < hi)])
+                if not s:
+                    line += ["--"] * 3
+                    continue
+                for m, v in s.items():
+                    macro(f"L{reg[0]}{c}{w}{MK[m]}Pdr", f"{v['pdr']:.3f}")
+                    macro(f"L{reg[0]}{c}{w}{MK[m]}Hfp", pct(v["hfp"]) if not np.isnan(v["hfp"]) else "--")
+                g = s["OLSR-G"]
+                for m in ("OLSR-W", "OLSR-TM"):
+                    diff = 100 * (g["pdr"] - s[m]["pdr"])
+                    p = pval(g["seeds"], s[m]["seeds"])
+                    txt = ("0.0" if abs(diff) < 0.05 else f"{diff:+.1f}").replace("-", "$-$") + stars(p)
+                    macro(f"L{reg[0]}{c}{w}Diff{MK[m]}", txt)
+                    line.append(txt)
+                    if c != "Asixteen":
+                        agg.setdefault((w, MK[m]), []).append(diff)
+                agg.setdefault((w, "hc"), []).append(100 * g["hfp"])
+                line.append(pct(g["hfp"]))
+        rows.append(" & ".join(line) + r"\\")
+    for (w, k), v in agg.items():                      # summary macros for abstract and text
+        if k == "hc":
+            macro(f"Long{w}HcMax", f"{max(v):.1f}")
+        else:
+            macro(f"Long{w}{k}Lo", f"{min(v):+.1f}".replace("-", "$-$"))
+            macro(f"Long{w}{k}Hi", f"{max(v):.1f}".replace("-", "$-$"))
+            macro(f"Long{w}{k}Med", f"{np.median(v):.1f}".replace("-", "$-$"))
+    hdr = " & ".join([""] + [f"\\multicolumn{{6}}{{c}}{{{reg}}}" for reg, _ in dl]) + r"\\"
+    sub = " & ".join([""] + ["\\multicolumn{3}{c}{1--4\\,s} & \\multicolumn{3}{c}{20--60\\,s}"] * len(dl)) + r"\\"
+    sub2 = " & ".join(["Cell"] + ["$\\Delta$WD & $\\Delta$T-m & hc"] * (2 * len(dl))) + r"\\"
+    tex = ("\\begin{table}[H]\n\\caption{Long missions (60\\,s, 20 seeds): GeoTrust+ delivery minus the watchdog "
+           "($\\Delta$WD) and the robust trust baseline ($\\Delta$T-m), in points, in the first seconds and in the steady "
+           "state; hc: honest conviction rate of GeoTrust+ (\\%). All schemes use the windowed watchdog. "
+           "*: $p<0.05$, **: $p<0.01$ (Wilcoxon signed-rank over seeds).\\label{tab:long}}\n"
+           "\\centering\\footnotesize\\setlength{\\tabcolsep}{3pt}\n\\begin{tabular}{l" + "rrr" * (2 * len(dl)) + "}\n"
+           "\\toprule\n" + hdr + "\n" + sub + "\n" + sub2 + "\n\\midrule\n" + "\n".join(rows) +
+           "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+    open(f"{OUT}/tab_long.tex", "w").write(tex)
+    # sliding-window delivery, main and mission cells
+    fig, axes = plt.subplots(2, len(dl), figsize=(3.4 * len(dl), 4.6), sharex=True, squeeze=False)
+    for j, (reg, d) in enumerate(dl):
+        for i, (lab, fac, lev, c) in enumerate(LONG_CELLS[:2]):
+            ax = axes[i, j]
+            x = cell(d, fac, lev)
+            for m in LM:
+                g = x[x.method == m].groupby("round").e2e_q.mean()
+                g = g.rolling(4, min_periods=1).mean()          # evaluations every 0.5 s -> 2 s window
+                ax.plot(g.index / 10.0, g.values, color=COL[m], lw=1.3, label=LAB[m])
+            ax.set_title(f"{reg}: {lab.split(' (')[0]}", fontsize=8)
+            ax.tick_params(labelsize=7)
+            ax.grid(alpha=0.3)
+            if j == 0:
+                ax.set_ylabel("Delivery (2 s window)", fontsize=8)
+    for ax in axes[-1]:
+        ax.set_xlabel("Mission time (s)", fontsize=8)
+    axes[0, 0].legend(fontsize=6.5, loc="lower right")
+    fig.tight_layout()
+    fig.savefig(f"{OUT}/figs/fig_long_drones.pdf")
+    plt.close(fig)
+
+
+def sweep_analysis():
+    """M3/M4 appendix: sensitivity of the trust baselines to their parameters, and of GeoTrust+ to per-end ranging noise."""
+    TS = [("Default ($\\theta=0.5$, dev.\\ 0.3, $n_{\\min}=10$, full bad-mouthing)", "main", None),
+          ("Conviction threshold $\\theta=0.3$", "trust_th", "0.3"), ("$\\theta=0.4$", "trust_th", "0.4"),
+          ("$\\theta=0.6$", "trust_th", "0.6"), ("Deviation test 0.15", "trust_dev", "0.15"),
+          ("Deviation test 0.5", "trust_dev", "0.5"), ("$n_{\\min}=5$", "trust_nmin", "5.0"),
+          ("$n_{\\min}=20$", "trust_nmin", "20.0"), ("Bad-mouthing strength 0.1", "bm_scale", "0.1"),
+          ("Bad-mouthing strength 0.3", "bm_scale", "0.3"), ("No bad-mouthing", "badmouth", "False")]
+    dl = [(n, load(f"trust_{n.lower()}")) for n in ("Sparse", "Dense")]
+    dl = [(n, d) for n, d in dl if len(d)]
+    if dl:
+        rows, gaps = [], []
+        for lab, fac, lev in TS:
+            line = [lab]
+            for reg, d in dl:
+                s = summ(cell(d, fac, lev))
+                if "OLSR-G" not in s:
+                    line += ["--"] * 4
+                    continue
+                for m in ("OLSR-T", "OLSR-TM"):
+                    line += [f"{s[m]['pdr']:.3f}", pct(s[m]["hfp"])]
+                    gaps.append(100 * (s["OLSR-G"]["pdr"] - s[m]["pdr"]))
+                line.append(f"{s['OLSR-G']['pdr']:.3f}")
+            rows.append(" & ".join(line) + r"\\")
+        macro("SensTrustGapLo", f"{min(gaps):.1f}".replace("-", "$-$"))
+        macro("SensTrustGapHi", f"{max(gaps):.1f}")
+        hdr = " & ".join([""] + [f"\\multicolumn{{5}}{{c}}{{{reg}}}" for reg, _ in dl]) + r"\\"
+        sub = " & ".join(["Variant"] + ["T-w & hc & T-m & hc & G+"] * len(dl)) + r"\\"
+        tex = ("\\begin{table}[H]\n\\caption{Sensitivity of the trust baselines (main configuration, 20 seeds): delivery "
+               "and honest conviction rate (hc, \\%) of weighted (T-w) and robust (T-m) trust for each parameter "
+               "variant, with the delivery of GeoTrust+ (G+) on the same seeds. Bad-mouthing strength: fraction of a full "
+               "faded history of failures that insiders report about honest drones.\\label{tab:sens}}\n"
+               "\\centering\\footnotesize\\setlength{\\tabcolsep}{3pt}\n\\begin{tabular}{l" + "rrrrr" * len(dl) + "}\n"
+               "\\toprule\n" + hdr + "\n" + sub + "\n\\midrule\n" + "\n".join(rows) +
+               "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+        open(f"{OUT}/tab_sens.tex", "w").write(tex)
+    dl = [(n, load(f"sind_{n.lower()}")) for n in ("Sparse", "Dense")]
+    dl = [(n, d) for n, d in dl if len(d)]
+    if dl:
+        rows = []
+        for lab, fac, lev in (("1\\,cm (default)", "main", None), ("2\\,cm", "sigma_ind", "0.02"),
+                              ("5\\,cm", "sigma_ind", "0.05")):
+            line = [lab]
+            for reg, d in dl:
+                s = summ(cell(d, fac, lev))
+                g, w = s.get("OLSR-G"), s.get("OLSR-W")
+                if g is None:
+                    line += ["--"] * 4
+                    continue
+                line += [f"{g['pdr']:.3f}", pct(g["rec"]), pct(g["hfp"]), f"{w['pdr']:.3f}"]
+                c = {"main": "One", "sigma_ind": {"0.02": "Two", "0.05": "Five"}.get(lev)}[fac] if fac != "main" else "One"
+                macro(f"Sind{reg[0]}{c}GtPdr", f"{g['pdr']:.3f}")
+                macro(f"Sind{reg[0]}{c}GtRec", pct(g["rec"]))
+                macro(f"Sind{reg[0]}{c}GtHfp", pct(g["hfp"]))
+                macro(f"Sind{reg[0]}{c}WdPdr", f"{w['pdr']:.3f}")
+            rows.append(" & ".join(line) + r"\\")
+        hdr = " & ".join([""] + [f"\\multicolumn{{4}}{{c}}{{{reg}}}" for reg, _ in dl]) + r"\\"
+        sub = " & ".join(["$\\sigma_{\\rm ind}$"] + ["G+ PDR & rec. & hc & WD PDR"] * len(dl)) + r"\\"
+        tex = ("\\begin{table}[H]\n\\caption{Sensitivity of GeoTrust+ to the per-end ranging noise $\\sigma_{\\rm ind}$ "
+               "(main configuration, 20 seeds; the reciprocity threshold is recalibrated for each value): delivery, "
+               "recall and honest conviction rate (hc, \\%) of GeoTrust+, and delivery of the watchdog.\\label{tab:sind}}\n"
+               "\\centering\\footnotesize\n\\begin{tabular}{l" + "rrrr" * len(dl) + "}\n"
+               "\\toprule\n" + hdr + "\n" + sub + "\n\\midrule\n" + "\n".join(rows) +
+               "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+        open(f"{OUT}/tab_sind.tex", "w").write(tex)
+        for reg, _ in dl:
+            a, b = NUM.get(f"Sind{reg[0]}OneGtRec"), NUM.get(f"Sind{reg[0]}FiveGtRec")
+            if a and b:
+                macro(f"SindRecDrop{reg[0]}", f"{float(a) - float(b):.1f}")
+
+
+WD_VARS = [("h30", "$z=3.5$, hold 30\\,s (first revision)"), ("z45", "$z=4.5$, hold 30\\,s"), ("h10", "$z=3.5$, hold 10\\,s"),
+           ("z45h10", "\\textbf{$z=4.5$, hold 10\\,s (final)}"), ("z45h5", "$z=4.5$, hold 5\\,s"),
+           ("z5h10", "$z=5$, hold 10\\,s"), ("z45k2", "$z=4.5$, two consecutive failures")]
+
+
+def wd_diag():
+    """Watchdog flag rule chosen on tuning seeds 100-102 (scripts/diag_wd.py), dense 60 s runs."""
+    f = f"{R}/diag_wd.parquet"
+    if not os.path.exists(f):
+        return
+    d = pd.read_parquet(f)
+    early, steady = d[(d["round"] >= 10) & (d["round"] < 40)], d[d["round"] >= 200]
+    rows = []
+    for v, lab in WD_VARS:
+        line = [lab]
+        for sc in ("dense_mission", "dense_grey"):
+            e = early[(early["var"] == v) & (early.scen == sc)].groupby("method").mean(numeric_only=True)
+            t = steady[(steady["var"] == v) & (steady.scen == sc)].groupby("method").mean(numeric_only=True)
+            if "OLSR-W" not in e.index:
+                line += ["--"] * 5
+                continue
+            line += [f"{e.loc['OLSR-W', 'pdr']:.3f}", f"{t.loc['OLSR-W', 'pdr']:.3f}", f"{t.loc['OLSR-G', 'pdr']:.3f}",
+                     pct(t.loc["OLSR-W", "fex_wd"]), pct(t.loc["OLSR-W", "tpr_wd"])]
+        rows.append(" & ".join(line) + r"\\")
+    tex = ("\\begin{table}[H]\n\\caption{Watchdog flag rule (dense swarm, 60\\,s runs, tuning seeds disjoint from the "
+           "evaluation seeds, 3 seeds per row): delivery of the watchdog (WD) in the first seconds (1--4\\,s) and in the steady "
+           "state (20--60\\,s), steady-state delivery of GeoTrust+ (G+), and steady-state share of honest neighbours (hf) "
+           "and of insiders (if) flagged by the watchdog (\\%). Mission: formation with gateway traffic and mixed attacks; "
+           "grey hole: 20\\% insiders dropping half of the traffic. The window is 2\\,s in every row.\\label{tab:wd}}\n"
+           "\\centering\\footnotesize\\setlength{\\tabcolsep}{2.5pt}\n\\begin{tabular}{lrrrrrrrrrr}\n\\toprule\n"
+           " & \\multicolumn{5}{c}{Mission} & \\multicolumn{5}{c}{Grey hole}\\\\\n"
+           "Rule" + " & WD 1--4\\,s & WD & G+ & hf & if" * 2 + "\\\\\n\\midrule\n" + "\n".join(rows) +
+           "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+    open(f"{OUT}/tab_wd.tex", "w").write(tex)
+    st = steady[steady["var"] == "h30"].groupby(["scen", "method"]).mean(numeric_only=True)
+    fi = steady[steady["var"] == "z45h10"].groupby(["scen", "method"]).mean(numeric_only=True)
+    macro("WdDiagOldHi", pct(st.xs("OLSR-W", level="method")["fex_wd"].max()))
+    macro("WdDiagNewHi", pct(fi.xs("OLSR-W", level="method")["fex_wd"].max()))
+
+
+def ns3_delay():
+    """M6: ns-3 end-to-end delay and control overhead (10% insiders, 20 seeds, seven attacks pooled + attack-free)."""
+    f = f"{R}/ns3_delay.csv"
+    if not os.path.exists(f):
+        return
+    d = pd.read_csv(f)
+    d = d[d.frac == 0.1]
+    lab = {"rfc": "OLSR", "rfcw": "Watchdog", "rfct": "Topology check", "rfcg": "GeoTrust+"}
+    key = {"rfc": "Olsr", "rfcw": "Wd", "rfct": "Topo", "rfcg": "Gt"}
+    rows = []
+    for m in ("rfc", "rfcw", "rfct", "rfcg"):
+        x, z = d[(d.mpr == m) & (d.attack != "none")], d[(d.mpr == m) & (d.attack == "none")]
+        if not len(x):
+            continue
+        v = dict(pdr=x.pdr_post.mean(), p50=x.delay_p50_ms.mean(), p95=x.delay_p95_ms.mean(), mean=x.delay_mean_ms.mean(),
+                 ctl=x.ctl_bps_node.mean() / 1e3, tc=x.tc_per_node_s_post.mean(),
+                 ctl0=z.ctl_bps_node.mean() / 1e3 if len(z) else np.nan, p95z=z.delay_p95_ms.mean() if len(z) else np.nan)
+        for k2, val in v.items():
+            k3 = {"p50": "Med", "p95": "Pnf", "ctl0": "Ctlz", "p95z": "Pnfz"}.get(k2, k2.capitalize())
+            macro(f"Ns{key[m]}{k3}", f"{val:.3f}" if k2 == "pdr" else f"{val:.1f}" if k2 != "ctl" and k2 != "ctl0" else f"{val:.2f}")
+        rows.append(f"{lab[m]} & {v['pdr']:.3f} & {v['p50']:.2f} & {v['p95']:.1f} & {v['mean']:.1f} & {v['tc']:.2f} & "
+                    f"{v['ctl']:.2f} & {v['ctl0']:.2f}\\\\")
+    tex = ("\\begin{table}[H]\n\\caption{ns-3 delay and control overhead (30 drones, 10\\% insiders, six attacks pooled, "
+           "20 seeds each). Delay of the data packets delivered from 10\\,s after the attack onset to the end of the run (median, 95th percentile and mean, "
+           "averaged over runs); TC: topology-control messages per drone and second; control load: OLSR bytes sent per drone, "
+           "under attack and without attack.\\label{tab:ns3delay}}\n\\centering\\footnotesize\n"
+           "\\begin{tabular}{lrrrrrrr}\n\\toprule\n"
+           " & & \\multicolumn{3}{c}{Delay (ms)} & & \\multicolumn{2}{c}{Control load (kbit/s)}\\\\\n"
+           "Scheme & Delivery & median & p95 & mean & TC/s & attack & none\\\\\n\\midrule\n"
+           + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n")
+    open(f"{OUT}/tab_ns3_delay.tex", "w").write(tex)
+
+
 def main():
     os.makedirs(f"{OUT}/figs", exist_ok=True)
     degrees()
-    ds, dd = load("drones_sparse"), load("drones_dense")
+    ds, dd = load(f"drones{REV}_sparse"), load(f"drones{REV}_dense")
     dsets = [(n, d) for n, d in (("Sparse", ds), ("Dense", dd)) if len(d)]
     for reg, d in dsets:
         all_macros(reg, d)
@@ -333,15 +560,23 @@ def main():
               "Speed and swarm size (10\\% insiders, 30 seeds unless stated): end-to-end delivery and honest "
               "conviction rate.", "tab:scale", "tab_scale.tex")
     # headline ranges
-    trust_hfp, gt_hfp = [], []
+    trust_hfp, gt_hfp, wd_hfp, where = [], [], [], {}
     for reg, d in dsets:
-        for fac, lev in (("main", None), ("scenario", "mission"), ("scenario", "formation"), ("scenario", "gcs")):
-            s = summ(cell(d, fac, lev))
+        for (fac, lev), x in d.groupby(["factor", "level"]):
+            if fac == "att_frac" or (fac, lev) in (("scenario", "A15"), ("scenario", "mission_A15")):
+                continue
+            s = summ(x)
             if "OLSR-G" in s:
-                gt_hfp.append(s["OLSR-G"]["hfp"])
+                gt_hfp.append(s["OLSR-G"]["hfp"]); where[s["OLSR-G"]["hfp"]] = f"{reg}/{fac}={lev}"
+            if "OLSR-W" in s:
+                wd_hfp.append(s["OLSR-W"]["hfp"])
             for m in ("OLSR-T", "OLSR-TM"):
-                if m in s:
+                if m in s and not (fac == "badmouth"):
                     trust_hfp.append(s[m]["hfp"])
+    print("[C3] max G+ honest conviction over 10%-insider cells:", pct(max(gt_hfp)) if gt_hfp else None,
+          where.get(max(gt_hfp)) if gt_hfp else None)
+    if wd_hfp:
+        macro("HiFprWD", pct(max(wd_hfp)))
     if trust_hfp:
         macro("TrustFprLo", pct(min(trust_hfp), 0))
         macro("TrustFprHi", pct(max(trust_hfp), 0))
@@ -350,7 +585,7 @@ def main():
         fig_attacks(dsets)
         fig_frac(dsets)
     # onset campaigns
-    os_ = [(n, d) for n, d in (("Sparse", load("onset_sparse")), ("Dense", load("onset_dense"))) if len(d)]
+    os_ = [(n, d) for n, d in (("Sparse", load(f"onset{REV}_sparse")), ("Dense", load(f"onset{REV}_dense"))) if len(d)]
     if os_:
         fig_onset(os_)
         for reg, d in os_:
@@ -372,6 +607,19 @@ def main():
                 sp = summ(x[x["round"] >= 15])
                 for m, v in sp.items():
                     macro(f"PostPdr{MK[m]}{sc}{reg}", f"{v['pdr']:.3f}")
+    long_analysis()
+    sweep_analysis()
+    wd_diag()
+    ns3_delay()
+    # C3: the headline bound must hold over every 10%-insider result in the paper (grid, onset peaks, long missions)
+    if "HiFprGT" in NUM:
+        import re
+        NUM["HiFprGTGrid"] = NUM["HiFprGT"]
+        cand = {k: float(v) for k, v in NUM.items() if v not in ("--", "n/a") and (
+            k == "HiFprGT" or k.startswith("HfpPeakGt") or re.match(r"^L[SD](Main|Mis|Vfour|Grey|Atenb|Asixteen)(Early|Steady)GtHfp$", k))}
+        kmax = max(cand, key=cand.get)
+        print("[C3] overall max G+ honest conviction (10% insiders):", cand[kmax], kmax)
+        NUM["HiFprGT"] = f"{cand[kmax]:.1f}"
     with open(f"{OUT}/numbers_drones.tex", "w") as fh:
         fh.write("% generated by scripts/drones_analysis.py -- do not edit\n")
         for k, v in sorted(NUM.items()):

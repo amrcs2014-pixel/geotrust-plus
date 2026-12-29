@@ -110,6 +110,8 @@ struct World
     std::vector<double> sentK, recvK;
     double mprSum{0}, mprCnt{0}, attSlot{0}, allSlot{0}, selAtt{0}, selDen{0};
     double tcTx{0}, tcTxPre{0};
+    std::vector<double> dly;                                    // end-to-end delay of packets received in the post window
+    double ctlBytes{0};                                         // OLSR control bytes sent in the post window
     double chkH{0}, violH{0}, chkA{0}, violA{0}, lieGap{0}, lieCnt{0};
     std::FILE* calib{nullptr};
     uint64_t calibRows{0};
@@ -907,9 +909,29 @@ OnDataRx(Ptr<const Packet>, const Address&)
     }
 }
 
-void
-OnOlsrTx(const olsr::PacketHeader&, const olsr::MessageList& msgs)
+bool
+InPostWindow()
 {
+    double t = Simulator::Now().GetSeconds();
+    return t >= (g->tOn + 20) * kInterval && t < (g->T - 2) * kInterval;
+}
+
+void
+OnDataRxTs(Ptr<const Packet>, const Address&, const Address&, const SeqTsSizeHeader& h)
+{
+    if (InPostWindow())
+    {
+        g->dly.push_back((Simulator::Now() - h.GetTs()).GetSeconds());
+    }
+}
+
+void
+OnOlsrTx(const olsr::PacketHeader& ph, const olsr::MessageList& msgs)
+{
+    if (InPostWindow())
+    {
+        g->ctlBytes += ph.GetPacketLength();
+    }
     for (const auto& m : msgs)
     {
         if (m.GetMessageType() == olsr::MessageHeader::TC_MESSAGE)
@@ -1272,6 +1294,7 @@ main(int argc, char* argv[])
     }
     Ptr<UniformRandomVariable> pick = CreateObject<UniformRandomVariable>();
     PacketSinkHelper sink("ns3::UdpSocketFactory", InetSocketAddress(Ipv4Address::GetAny(), 9000));
+    sink.SetAttribute("EnableSeqTsSizeHeader", BooleanValue(true)); // read the send time for the delay metric
     sink.Install(nodes).Start(Seconds(0));
     uint32_t flows = 0;
     for (uint32_t i : benign)
@@ -1285,6 +1308,7 @@ main(int argc, char* argv[])
         onoff.SetAttribute("OnTime", StringValue("ns3::ConstantRandomVariable[Constant=1]"));
         onoff.SetAttribute("OffTime", StringValue("ns3::ConstantRandomVariable[Constant=0]"));
         onoff.SetConstantRate(DataRate("2048bps"), 64);
+        onoff.SetAttribute("EnableSeqTsSizeHeader", BooleanValue(true)); // same 64-byte packets, carries the send time
         ApplicationContainer a = onoff.Install(nodes.Get(i));
         a.Start(Seconds(3 + pick->GetValue(0, 1)));
         a.Stop(Seconds(w.T * kInterval - 1));
@@ -1292,6 +1316,8 @@ main(int argc, char* argv[])
     }
     Config::ConnectWithoutContext("/NodeList/*/ApplicationList/*/$ns3::OnOffApplication/Tx", MakeCallback(&OnDataTx));
     Config::ConnectWithoutContext("/NodeList/*/ApplicationList/*/$ns3::PacketSink/Rx", MakeCallback(&OnDataRx));
+    Config::ConnectWithoutContext("/NodeList/*/ApplicationList/*/$ns3::PacketSink/RxWithSeqTsSize",
+                                  MakeCallback(&OnDataRxTs));
 
     Simulator::Schedule(Seconds(kInterval), &Tick, 1u);
     Simulator::Stop(Seconds(w.T * kInterval + 0.01));
@@ -1313,6 +1339,18 @@ main(int argc, char* argv[])
     };
     double pdrPre = offered(20, w.tOn), pdrPost = offered(w.tOn + 20, w.T - 2);
     double secPost = (w.T - w.tOn) * kInterval, secPre = w.tOn * kInterval;
+    double secWin = (w.T - 2 - w.tOn - 20) * kInterval;
+    auto quant = [&](double q) {
+        if (w.dly.empty())
+        {
+            return 0.0;
+        }
+        std::vector<double> v = w.dly;
+        size_t k = std::min(v.size() - 1, size_t(q * (v.size() - 1) + 0.5));
+        std::nth_element(v.begin(), v.begin() + k, v.end());
+        return v[k];
+    };
+    double dlyMean = w.dly.empty() ? 0.0 : std::accumulate(w.dly.begin(), w.dly.end(), 0.0) / w.dly.size();
 
     bool newFile = !std::ifstream(summary).good();
     std::ofstream f(summary, std::ios::app);
@@ -1321,7 +1359,8 @@ main(int argc, char* argv[])
         f << "run,seed,n,L,vmax,mpr,gamma,absT,attack,frac,forgeP,dropData,dropTc,defense,dstar,margin,sigmaR,attackers,"
              "pdr_pre,pdr_post,mpr_size,att_slot_share,sel_att_frac,tc_per_node_s_pre,tc_per_node_s_post,"
              "viol_honest,viol_attacker,checks_honest,checks_attacker,mean_lie_gap,excl_honest,excl_attacker,f_on,"
-             "ru_model,ru_loss,coll_f,persist,excl_honest_conv,excl_honest_pend\n";
+             "ru_model,ru_loss,coll_f,persist,excl_honest_conv,excl_honest_pend,delay_mean_ms,delay_p50_ms,delay_p95_ms,"
+             "ctl_bps_node\n";
     }
     f << run << ',' << seed << ',' << n << ',' << L << ',' << vmax << ',' << mpr << ',' << gamma << ',' << absT << ',' << w.attack << ','
       << frac << ',' << w.forgeP << ',' << dropData << ',' << dropTc << ',' << w.defense << ',' << w.dstar << ','
@@ -1334,7 +1373,8 @@ main(int argc, char* argv[])
       << (w.exclADen > 0 ? w.exclA / w.exclADen : 0.0) << ',' << (w.fDen > 0 ? w.fOn / w.fDen : 0.0) << ','
       << w.ruModel << ',' << w.ruLoss << ',' << w.collF << ',' << w.persist << ','
       << (w.exclHDen > 0 ? w.exclHconv / w.exclHDen : 0.0) << ',' << (w.exclHDen > 0 ? w.exclHpend / w.exclHDen : 0.0)
-      << '\n';
+      << ',' << 1e3 * dlyMean << ',' << 1e3 * quant(0.5) << ',' << 1e3 * quant(0.95) << ','
+      << 8.0 * w.ctlBytes / (n * secWin) << '\n';
     std::cout << mpr << ' ' << w.attack << " def=" << w.defense << " n=" << n << " L=" << L << " pdr_pre=" << pdrPre
               << " pdr_post=" << pdrPost << " mpr=" << (w.mprCnt > 0 ? w.mprSum / w.mprCnt : 0.0)
               << " attShare=" << (w.allSlot > 0 ? w.attSlot / w.allSlot : 0.0) << " calibRows=" << w.calibRows

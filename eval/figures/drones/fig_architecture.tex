@@ -45,7 +45,7 @@
 \end{scope}
 \node[title, text=cHon!80!black] at (S0.north west) {(a) UWB drone swarm};
 
-%% ===================================================== (b) evidence at agent i
+%% ===================================================== (b) evidence at drone i
 \bx{cEv}{37mm}{(r0) at ($(S0.east)+(2.6,1.9)$)} {ranging units (RUs) of neighbours\\ TESLA / AES-CMAC check};
 \bx{cEv}{37mm}{(r1) [below=2.2mm of r0]} {\textbf{reciprocity graph}: same-exchange\\ distance disagreements $>\tau_R$};
 \bx{cEv}{37mm}{(r2) [below=2.2mm of r1]} {threshold rule: degree $\ge f+1$;\\ own-link and persistent one-sided claims};
@@ -55,7 +55,7 @@
 \begin{scope}[on background layer]
 \node[stage=cEv, fit=(r0)(wd), inner sep=5pt] (S1) {};
 \end{scope}
-\node[title, text=cEv!80!black] at (S1.north west) {(b) Local evidence at agent $i$};
+\node[title, text=cEv!80!black] at (S1.north west) {(b) Local evidence at drone $i$};
 
 %% ===================================================== conviction set
 \node[draw=black!70, fill=black!5, rounded corners=3pt, font=\scriptsize, align=center, text width=17mm,
